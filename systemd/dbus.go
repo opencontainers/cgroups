@@ -101,6 +101,12 @@ func (d *dbusConnManager) resetConnection(conn *systemdDbus.Conn) {
 	}
 }
 
+// dbusTimeout is the maximum time to wait for a systemd D-Bus operation
+// to complete. If systemd is hung, a D-Bus call without a deadline never
+// returns, and some of go-systemd's methods hold internal locks while
+// waiting for the reply, blocking all other users of the connection.
+const dbusTimeout = 30 * time.Second
+
 // retryOnDisconnect calls op, and if the error it returns is about closed dbus
 // connection, the connection is re-established and the op is retried. This helps
 // with the situation when dbus is restarted and we have a stale connection.

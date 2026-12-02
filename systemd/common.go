@@ -135,13 +135,13 @@ func isUnitExists(err error) bool {
 	return isDbusError(err, "org.freedesktop.systemd1.UnitExists")
 }
 
-func startUnit(cm *dbusConnManager, unitName string, properties []systemdDbus.Property, ignoreExist bool) error {
+func startUnit(ctx context.Context, cm *dbusConnManager, unitName string, properties []systemdDbus.Property, ignoreExist bool) (retErr error) {
 	statusChan := make(chan string, 1)
 	retry := true
 
 retry:
 	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
-		_, err := c.StartTransientUnitContext(context.TODO(), unitName, "replace", properties, statusChan)
+		_, err := c.StartTransientUnitContext(ctx, unitName, "replace", properties, statusChan)
 		return err
 	})
 	if err != nil {
@@ -158,7 +158,7 @@ retry:
 			// In case a unit with the same name exists, this may
 			// be a leftover failed unit. Reset it, so systemd can
 			// remove it, and retry once.
-			err = resetFailedUnit(cm, unitName)
+			err = resetFailedUnit(ctx, cm, unitName)
 			if err != nil {
 				logrus.Warnf("unable to reset failed unit: %v", err)
 			}
@@ -171,26 +171,34 @@ retry:
 	timeout := time.NewTimer(30 * time.Second)
 	defer timeout.Stop()
 
+	defer func() {
+		if retErr != nil {
+			// Reset a failed (or stuck) unit. This is a cleanup which
+			// should be done even if ctx is done, so use a separate deadline.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbusTimeout)
+			defer cancel()
+			_ = resetFailedUnit(ctx, cm, unitName)
+		}
+	}()
+
 	select {
 	case s := <-statusChan:
 		close(statusChan)
 		// Please refer to https://pkg.go.dev/github.com/coreos/go-systemd/v22/dbus#Conn.StartUnit
 		if s != "done" {
-			_ = resetFailedUnit(cm, unitName)
 			return fmt.Errorf("error creating systemd unit `%s`: got `%s`", unitName, s)
 		}
 	case <-timeout.C:
-		_ = resetFailedUnit(cm, unitName)
 		return errors.New("Timeout waiting for systemd to create " + unitName)
 	}
 
 	return nil
 }
 
-func stopUnit(cm *dbusConnManager, unitName string) error {
+func stopUnit(ctx context.Context, cm *dbusConnManager, unitName string) error {
 	statusChan := make(chan string, 1)
 	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
-		_, err := c.StopUnitContext(context.TODO(), unitName, "replace", statusChan)
+		_, err := c.StopUnitContext(ctx, unitName, "replace", statusChan)
 		return err
 	})
 	if err == nil {
@@ -210,12 +218,12 @@ func stopUnit(cm *dbusConnManager, unitName string) error {
 	}
 
 	// In case of a failed unit, let systemd remove it.
-	_ = resetFailedUnit(cm, unitName)
+	_ = resetFailedUnit(ctx, cm, unitName)
 
 	return nil
 }
 
-func addPid(cm *dbusConnManager, unitName, subcgroup string, pid int) error {
+func addPid(ctx context.Context, cm *dbusConnManager, unitName, subcgroup string, pid int) error {
 	absSubcgroup := subcgroup
 	if !path.IsAbs(absSubcgroup) {
 		absSubcgroup = "/" + subcgroup
@@ -225,40 +233,40 @@ func addPid(cm *dbusConnManager, unitName, subcgroup string, pid int) error {
 	}
 
 	return cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
-		return c.AttachProcessesToUnit(context.TODO(), unitName, absSubcgroup, []uint32{uint32(pid)})
+		return c.AttachProcessesToUnit(ctx, unitName, absSubcgroup, []uint32{uint32(pid)})
 	})
 }
 
-func resetFailedUnit(cm *dbusConnManager, name string) error {
+func resetFailedUnit(ctx context.Context, cm *dbusConnManager, name string) error {
 	return cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
-		return c.ResetFailedUnitContext(context.TODO(), name)
+		return c.ResetFailedUnitContext(ctx, name)
 	})
 }
 
-func getUnitTypeProperty(cm *dbusConnManager, unitName string, unitType string, propertyName string) (*systemdDbus.Property, error) {
+func getUnitTypeProperty(ctx context.Context, cm *dbusConnManager, unitName string, unitType string, propertyName string) (*systemdDbus.Property, error) {
 	var prop *systemdDbus.Property
 	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) (Err error) {
-		prop, Err = c.GetUnitTypePropertyContext(context.TODO(), unitName, unitType, propertyName)
+		prop, Err = c.GetUnitTypePropertyContext(ctx, unitName, unitType, propertyName)
 		return Err
 	})
 	return prop, err
 }
 
-func setUnitProperties(cm *dbusConnManager, name string, properties ...systemdDbus.Property) error {
+func setUnitProperties(ctx context.Context, cm *dbusConnManager, name string, properties ...systemdDbus.Property) error {
 	return cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
-		return c.SetUnitPropertiesContext(context.TODO(), name, true, properties...)
+		return c.SetUnitPropertiesContext(ctx, name, true, properties...)
 	})
 }
 
-func getManagerProperty(cm *dbusConnManager, name string) (string, error) {
+func getManagerProperty(ctx context.Context, cm *dbusConnManager, name string) (string, error) {
 	str := ""
 	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
 		var err error
-		str, err = c.GetManagerProperty(name)
+		str, err = c.GetManagerPropertyContext(ctx, name)
 		return err
 	})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("unable to get systemd manager property %s: %w", name, err)
 	}
 	return strconv.Unquote(str)
 }
@@ -266,7 +274,10 @@ func getManagerProperty(cm *dbusConnManager, name string) (string, error) {
 func systemdVersion(cm *dbusConnManager) int {
 	versionOnce.Do(func() {
 		version = -1
-		verStr, err := getManagerProperty(cm, "Version")
+		// Not using a caller's context here, as the result is cached.
+		ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+		defer cancel()
+		verStr, err := getManagerProperty(ctx, cm, "Version")
 		if err == nil {
 			version, err = systemdVersionAtoi(verStr)
 		}
