@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	systemdDbus "github.com/coreos/go-systemd/v22/dbus"
 	dbus "github.com/godbus/dbus/v5"
@@ -135,6 +134,12 @@ func isUnitExists(err error) bool {
 	return isDbusError(err, "org.freedesktop.systemd1.UnitExists")
 }
 
+// isContextErr returns true if err is caused by the context
+// being canceled or its deadline exceeded.
+func isContextErr(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
 func startUnit(ctx context.Context, cm *dbusConnManager, unitName string, properties []systemdDbus.Property, ignoreExist bool) (retErr error) {
 	statusChan := make(chan string, 1)
 	retry := true
@@ -145,6 +150,10 @@ retry:
 		return err
 	})
 	if err != nil {
+		if isContextErr(err) {
+			// No reply from systemd (or canceled); resetFailedUnit would also fail.
+			return fmt.Errorf("waiting for systemd to create %s: %w", unitName, err)
+		}
 		if !isUnitExists(err) {
 			return err
 		}
@@ -168,9 +177,6 @@ retry:
 		return err
 	}
 
-	timeout := time.NewTimer(30 * time.Second)
-	defer timeout.Stop()
-
 	defer func() {
 		if retErr != nil {
 			// Reset a failed (or stuck) unit. This is a cleanup which
@@ -188,8 +194,8 @@ retry:
 		if s != "done" {
 			return fmt.Errorf("error creating systemd unit `%s`: got `%s`", unitName, s)
 		}
-	case <-timeout.C:
-		return errors.New("Timeout waiting for systemd to create " + unitName)
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for systemd to create %s: %w", unitName, ctx.Err())
 	}
 
 	return nil
@@ -202,9 +208,6 @@ func stopUnit(ctx context.Context, cm *dbusConnManager, unitName string) error {
 		return err
 	})
 	if err == nil {
-		timeout := time.NewTimer(30 * time.Second)
-		defer timeout.Stop()
-
 		select {
 		case s := <-statusChan:
 			close(statusChan)
@@ -212,9 +215,13 @@ func stopUnit(ctx context.Context, cm *dbusConnManager, unitName string) error {
 			if s != "done" {
 				logrus.Warnf("error removing unit `%s`: got `%s`. Continuing...", unitName, s)
 			}
-		case <-timeout.C:
-			return errors.New("Timed out while waiting for systemd to remove " + unitName)
+		case <-ctx.Done():
+			err = ctx.Err()
 		}
+	}
+	// Other errors (e.g. the unit does not exist) are ignored.
+	if isContextErr(err) {
+		return fmt.Errorf("waiting for systemd to remove %s: %w", unitName, err)
 	}
 
 	// In case of a failed unit, let systemd remove it.
