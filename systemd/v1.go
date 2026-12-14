@@ -1,6 +1,7 @@
 package systemd
 
 import (
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -215,7 +216,9 @@ func (m *LegacyManager) Apply(pid int) error {
 
 	properties = append(properties, c.SystemdProps...)
 
-	if err := startUnit(m.dbus, unitName, properties, pid == -1); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	if err := startUnit(ctx, m.dbus, unitName, properties, pid == -1); err != nil {
 		return err
 	}
 
@@ -233,7 +236,9 @@ func (m *LegacyManager) AddPid(subcgroup string, pid int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if err := addPid(m.dbus, getUnitName(m.cgroups), subcgroup, pid); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	if err := addPid(ctx, m.dbus, getUnitName(m.cgroups), subcgroup, pid); err != nil {
 		return err
 	}
 
@@ -249,7 +254,9 @@ func (m *LegacyManager) Destroy() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	stopErr := stopUnit(m.dbus, getUnitName(m.cgroups))
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	stopErr := stopUnit(ctx, m.dbus, getUnitName(m.cgroups))
 
 	// Both on success and on error, cleanup all the cgroups
 	// we are aware of, as some of them were created directly
@@ -390,8 +397,11 @@ func (m *LegacyManager) Set(r *cgroups.Resources) error {
 		return err
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+
 	unitName := getUnitName(m.cgroups)
-	needsFreeze, needsThaw, err := m.freezeBeforeSet(unitName, r)
+	needsFreeze, needsThaw, err := m.freezeBeforeSet(ctx, unitName, r)
 	if err != nil {
 		return err
 	}
@@ -411,7 +421,7 @@ func (m *LegacyManager) Set(r *cgroups.Resources) error {
 			}
 		}
 	}
-	setErr := setUnitProperties(m.dbus, unitName, properties...)
+	setErr := setUnitProperties(ctx, m.dbus, unitName, properties...)
 	if needsThaw {
 		if err := m.doFreeze(cgroups.Thawed); err != nil {
 			logrus.Infof("thaw container after SetUnitProperties failed: %v", err)

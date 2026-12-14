@@ -1,6 +1,7 @@
 package systemd
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -403,7 +404,9 @@ func (m *UnifiedManager) Apply(pid int) error {
 		}
 	}
 
-	if err := startUnit(m.dbus, unitName, properties, pid == -1); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	if err := startUnit(ctx, m.dbus, unitName, properties, pid == -1); err != nil {
 		return fmt.Errorf("unable to start unit %q (properties %+v): %w", unitName, properties, err)
 	}
 
@@ -427,7 +430,9 @@ func (m *UnifiedManager) AddPid(subcgroup string, pid int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return addPid(m.dbus, getUnitName(m.cgroups), subcgroup, pid)
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	return addPid(ctx, m.dbus, getUnitName(m.cgroups), subcgroup, pid)
 }
 
 func (m *UnifiedManager) Destroy() error {
@@ -435,7 +440,9 @@ func (m *UnifiedManager) Destroy() error {
 	defer m.mu.Unlock()
 
 	unitName := getUnitName(m.cgroups)
-	if err := stopUnit(m.dbus, unitName); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	if err := stopUnit(ctx, m.dbus, unitName); err != nil {
 		return err
 	}
 
@@ -471,7 +478,9 @@ func (m *UnifiedManager) getSliceFull() (string, error) {
 
 	if c.Rootless {
 		// managerCG is typically "/user.slice/user-${uid}.slice/user@${uid}.service".
-		managerCG, err := getManagerProperty(m.dbus, "ControlGroup")
+		ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+		defer cancel()
+		managerCG, err := getManagerProperty(ctx, m.dbus, "ControlGroup")
 		if err != nil {
 			return "", err
 		}
@@ -541,7 +550,9 @@ func (m *UnifiedManager) Set(r *cgroups.Resources) error {
 		return err
 	}
 
-	if err := setUnitProperties(m.dbus, getUnitName(m.cgroups), properties...); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbusTimeout)
+	defer cancel()
+	if err := setUnitProperties(ctx, m.dbus, getUnitName(m.cgroups), properties...); err != nil {
 		return fmt.Errorf("unable to set unit properties: %w", err)
 	}
 
