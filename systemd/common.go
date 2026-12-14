@@ -145,7 +145,7 @@ func startUnit(ctx context.Context, cm *dbusConnManager, unitName string, proper
 	retry := true
 
 retry:
-	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
+	err := cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) error {
 		_, err := c.StartTransientUnitContext(ctx, unitName, "replace", properties, statusChan)
 		return err
 	})
@@ -203,7 +203,7 @@ retry:
 
 func stopUnit(ctx context.Context, cm *dbusConnManager, unitName string) error {
 	statusChan := make(chan string, 1)
-	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
+	err := cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) error {
 		_, err := c.StopUnitContext(ctx, unitName, "replace", statusChan)
 		return err
 	})
@@ -239,20 +239,20 @@ func addPid(ctx context.Context, cm *dbusConnManager, unitName, subcgroup string
 		return fmt.Errorf("bad sub cgroup path: %s", subcgroup)
 	}
 
-	return cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
+	return cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) error {
 		return c.AttachProcessesToUnit(ctx, unitName, absSubcgroup, []uint32{uint32(pid)})
 	})
 }
 
 func resetFailedUnit(ctx context.Context, cm *dbusConnManager, name string) error {
-	return cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
+	return cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) error {
 		return c.ResetFailedUnitContext(ctx, name)
 	})
 }
 
 func getUnitTypeProperty(ctx context.Context, cm *dbusConnManager, unitName string, unitType string, propertyName string) (*systemdDbus.Property, error) {
 	var prop *systemdDbus.Property
-	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) (Err error) {
+	err := cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) (Err error) {
 		prop, Err = c.GetUnitTypePropertyContext(ctx, unitName, unitType, propertyName)
 		return Err
 	})
@@ -260,14 +260,14 @@ func getUnitTypeProperty(ctx context.Context, cm *dbusConnManager, unitName stri
 }
 
 func setUnitProperties(ctx context.Context, cm *dbusConnManager, name string, properties ...systemdDbus.Property) error {
-	return cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
+	return cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) error {
 		return c.SetUnitPropertiesContext(ctx, name, true, properties...)
 	})
 }
 
 func getManagerProperty(ctx context.Context, cm *dbusConnManager, name string) (string, error) {
 	str := ""
-	err := cm.retryOnDisconnect(func(c *systemdDbus.Conn) error {
+	err := cm.retryOnDisconnect(ctx, func(c *systemdDbus.Conn) error {
 		var err error
 		str, err = c.GetManagerPropertyContext(ctx, name)
 		return err
