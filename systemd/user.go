@@ -3,6 +3,7 @@ package systemd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -17,18 +18,19 @@ import (
 )
 
 // newUserSystemdDbus creates a connection for systemd user-instance.
-func newUserSystemdDbus() (*systemdDbus.Conn, error) {
+// The connection is closed when ctx is done.
+func newUserSystemdDbus(ctx context.Context) (*systemdDbus.Conn, error) {
 	addr, err := DetectUserDbusSessionBusAddress()
 	if err != nil {
 		return nil, err
 	}
-	uid, err := DetectUID()
+	uid, err := DetectUID(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	return systemdDbus.NewConnection(func() (*dbus.Conn, error) {
-		conn, err := dbus.Dial(addr)
+		conn, err := dbus.Dial(addr, dbus.WithContext(ctx))
 		if err != nil {
 			return nil, fmt.Errorf("error while dialing %q: %w", addr, err)
 		}
@@ -52,7 +54,7 @@ func newUserSystemdDbus() (*systemdDbus.Conn, error) {
 // used instead.
 //
 // Otherwise returns os.Getuid() .
-func DetectUID() (int, error) {
+func DetectUID(ctx context.Context) (int, error) {
 	if !userns.RunningInUserNS() {
 		return os.Getuid(), nil
 	}
@@ -66,7 +68,7 @@ func DetectUID() (int, error) {
 		}
 		return uid, nil
 	}
-	b, err := exec.Command("busctl", "--user", "--no-pager", "status").CombinedOutput()
+	b, err := exec.CommandContext(ctx, "busctl", "--user", "--no-pager", "status").CombinedOutput()
 	if err != nil {
 		return -1, fmt.Errorf("could not execute `busctl --user --no-pager status` (output: %q): %w", string(b), err)
 	}
