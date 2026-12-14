@@ -180,8 +180,8 @@ retry:
 	defer func() {
 		if retErr != nil {
 			// Reset a failed (or stuck) unit. This is a cleanup which
-			// should be done even if ctx is done, so use a separate deadline.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbusTimeout)
+			// should be done even if ctx is done, so use a separate (short) deadline.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbusCleanupTimeout)
 			defer cancel()
 			_ = resetFailedUnit(ctx, cm, unitName)
 		}
