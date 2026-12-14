@@ -146,6 +146,11 @@ func (d *dbusConnManager) resetConnection(conn *systemdDbus.Conn) {
 // waiting for the reply, blocking all other users of the connection.
 const dbusTimeout = 30 * time.Second
 
+// dbusCleanupTimeout is the maximum time to wait for a best-effort cleanup
+// after a failed operation. It is short since the operation might have failed
+// because systemd is hung, in which case the cleanup won't succeed either.
+const dbusCleanupTimeout = 5 * time.Second
+
 // retryOnDisconnect calls op, and if the error it returns is about closed dbus
 // connection, the connection is re-established and the op is retried. This helps
 // with the situation when dbus is restarted and we have a stale connection.
