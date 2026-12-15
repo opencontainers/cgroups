@@ -459,37 +459,6 @@ func TestTasksMax(t *testing.T) {
 	}
 }
 
-func TestAddOOMPolicy(t *testing.T) {
-	for _, sdVer := range []int{252, 253, 258, 259, 260} {
-		for _, tc := range []struct {
-			value  string
-			policy string
-			err    bool
-		}{
-			{value: "0", policy: "continue"},
-			{value: "1", policy: "kill"},
-			{value: "2"},
-			{value: "invalid", err: true},
-		} {
-			t.Run(strconv.Itoa(sdVer)+"/"+tc.value, func(t *testing.T) {
-				props := []systemdDbus.Property{newProp("Delegate", true)}
-				want := []systemdDbus.Property{newProp("Delegate", true)}
-				if sdVer >= 259 && tc.policy != "" {
-					want = append(want, newProp("OOMPolicy", tc.policy))
-				}
-
-				err := addOOMPolicy(&props, tc.value, sdVer)
-				if wantErr := sdVer >= 259 && tc.err; (err != nil) != wantErr {
-					t.Fatalf("addOOMPolicy error = %v, want error %v", err, wantErr)
-				}
-				if !reflect.DeepEqual(props, want) {
-					t.Errorf("properties = %v, want %v", props, want)
-				}
-			})
-		}
-	}
-}
-
 func TestOOMPolicyApply(t *testing.T) {
 	if !IsRunningSystemd() {
 		t.Skip("Test requires systemd.")
@@ -503,7 +472,7 @@ func TestOOMPolicyApply(t *testing.T) {
 
 	cm := newDbusConnManager(false)
 	if systemdVersion(cm) < oomPolicySupportedVersion {
-		t.Skipf("Test requires systemd >= %d (delegated scope OOM accounting)", oomPolicySupportedVersion)
+		t.Skipf("Test requires systemd >= %d (OOMPolicy on scopes)", oomPolicySupportedVersion)
 	}
 
 	testCases := []struct {

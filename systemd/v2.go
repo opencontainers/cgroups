@@ -26,7 +26,7 @@ const (
 	cpuQuotaPeriodSupportedVersion = 242 // CPUQuotaPeriodSec=
 	allowedCPUsSupportedVersion    = 244 // AllowedCPUs=, AllowedMemoryNodes=
 	cpuIdleSupportedVersion        = 252 // CPUWeight=idle (see NEWS for v252)
-	oomPolicySupportedVersion      = 259 // Delegated scope OOM accounting fix (see addOOMPolicy).
+	oomPolicySupportedVersion      = 259 // OOMPolicy= for scopes; delegated OOM accounting fixed in v259.
 	zswapMaxSupportedVersion       = 253 // MemoryZSwapMax=
 	zswapWritebackSupportedVersion = 256 // MemoryZSwapWriteback=
 )
@@ -65,33 +65,6 @@ func shouldSetCPUIdle(cm *dbusConnManager, v string) bool {
 	// ignore 0. Ignore other values as we'll error out later
 	// in Set() while calling fsMgr.Set().
 	return v == "1" && systemdVersion(cm) >= cpuIdleSupportedVersion
-}
-
-func addOOMPolicy(properties *[]systemdDbus.Property, v string, sdVer int) error {
-	// Scopes support OOMPolicy since v253, but before v259 a nested cgroup
-	// OOM can cause systemd to kill the entire delegated scope:
-	// https://github.com/systemd/systemd/commit/e03e5056dbffffafc86e46985658e1c9075d3c74
-	// The fix requires Linux >= 5.12; older kernels use the old accounting.
-	// On older systemd, only write memory.oom.group via cgroupfs, accepting
-	// that daemon-reload can reset it (see cgroups PR #41).
-	if sdVer < oomPolicySupportedVersion {
-		return nil
-	}
-
-	value, err := strconv.ParseUint(v, 10, 64)
-	if err != nil {
-		return fmt.Errorf("unified resource %q value conversion error: %w", "memory.oom.group", err)
-	}
-
-	switch value {
-	case 0:
-		*properties = append(*properties, newProp("OOMPolicy", "continue"))
-	case 1:
-		*properties = append(*properties, newProp("OOMPolicy", "kill"))
-	default:
-		logrus.Debugf("don't know how to convert memory.oom.group=%d; skipping (will still be applied to cgroupfs)", value)
-	}
-	return nil
 }
 
 // unifiedResToSystemdProps tries to convert from Cgroup.Resources.Unified
@@ -413,8 +386,20 @@ func (m *UnifiedManager) Apply(pid int) error {
 	// so we do this here in Apply() instead of Set()
 	if c.Resources != nil {
 		if v, ok := c.Resources.Unified["memory.oom.group"]; ok {
-			if err := addOOMPolicy(&properties, v, systemdVersion(m.dbus)); err != nil {
-				return err
+			if systemdVersion(m.dbus) >= oomPolicySupportedVersion {
+				value, err := strconv.ParseUint(v, 10, 64)
+				if err != nil {
+					return fmt.Errorf("unified resource %q value conversion error: %w", "memory.oom.group", err)
+				}
+
+				switch value {
+				case 0:
+					properties = append(properties, newProp("OOMPolicy", "continue"))
+				case 1:
+					properties = append(properties, newProp("OOMPolicy", "kill"))
+				default:
+					logrus.Debugf("don't know how to convert memory.oom.group=%d; skipping (will still be applied to cgroupfs)", value)
+				}
 			}
 		}
 	}
