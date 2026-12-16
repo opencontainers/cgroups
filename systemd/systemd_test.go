@@ -471,8 +471,15 @@ func TestOOMPolicyApply(t *testing.T) {
 	}
 
 	cm := newDbusConnManager(false)
-	if systemdVersion(cm) < oomPolicySupportedVersion {
+	sdVer := systemdVersion(cm)
+	if sdVer < oomPolicySupportedVersion {
 		t.Skipf("Test requires systemd >= %d (OOMPolicy on scopes)", oomPolicySupportedVersion)
+	}
+	// OOMPolicy=kill is not set for older systemd, so the scope
+	// gets the default policy.
+	oomGroupPolicy := "kill"
+	if sdVer < oomPolicyKillSupportedVersion {
+		oomGroupPolicy = "continue"
 	}
 
 	testCases := []struct {
@@ -488,9 +495,9 @@ func TestOOMPolicyApply(t *testing.T) {
 			expectError:    false,
 		},
 		{
-			name:           "memory.oom.group=1 sets OOMPolicy=kill",
+			name:           "memory.oom.group=1 sets OOMPolicy=" + oomGroupPolicy,
 			oomGroupValue:  "1",
-			expectedPolicy: "kill",
+			expectedPolicy: oomGroupPolicy,
 			expectError:    false,
 		},
 		{
