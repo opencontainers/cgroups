@@ -31,6 +31,17 @@ const (
 	zswapWritebackSupportedVersion = 256 // MemoryZSwapWriteback=
 )
 
+// oomPolicyKillSupportedVersion is the minimum systemd version for which
+// OOMPolicy=kill can be set on a (delegated) scope.
+//
+// Older versions treat an OOM kill in any nested cgroup as an OOM kill of
+// the unit (as they check oom_kill in the unit's memory.events, which is
+// hierarchical), and thus kill the whole container once a process in its
+// sub-cgroup is OOM-killed, even if memory.oom.group is not set for that
+// sub-cgroup. This is fixed by systemd v259 (commit e03e5056dbff), which
+// checks oom_group_kill in memory.events.local instead.
+const oomPolicyKillSupportedVersion = 259
+
 type UnifiedManager struct {
 	mu      sync.Mutex
 	cgroups *cgroups.Cgroup
@@ -386,7 +397,7 @@ func (m *UnifiedManager) Apply(pid int) error {
 	// so we do this here in Apply() instead of Set()
 	if c.Resources != nil {
 		if v, ok := c.Resources.Unified["memory.oom.group"]; ok {
-			if systemdVersion(m.dbus) >= oomPolicySupportedVersion {
+			if sdVer := systemdVersion(m.dbus); sdVer >= oomPolicySupportedVersion {
 				value, err := strconv.ParseUint(v, 10, 64)
 				if err != nil {
 					return fmt.Errorf("unified resource %q value conversion error: %w", "memory.oom.group", err)
@@ -396,7 +407,11 @@ func (m *UnifiedManager) Apply(pid int) error {
 				case 0:
 					properties = append(properties, newProp("OOMPolicy", "continue"))
 				case 1:
-					properties = append(properties, newProp("OOMPolicy", "kill"))
+					if sdVer >= oomPolicyKillSupportedVersion {
+						properties = append(properties, newProp("OOMPolicy", "kill"))
+					} else {
+						logrus.Debugf("systemd %d is too old to set OOMPolicy=kill for memory.oom.group=1; skipping (will still be applied to cgroupfs)", sdVer)
+					}
 				default:
 					logrus.Debugf("don't know how to convert memory.oom.group=%d; skipping (will still be applied to cgroupfs)", value)
 				}
