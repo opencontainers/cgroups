@@ -35,7 +35,9 @@ func newDbusConnManager(rootless bool) *dbusConnManager {
 }
 
 // getConnection lazily initializes and returns systemd dbus connection.
-func (d *dbusConnManager) getConnection() (*systemdDbus.Conn, error) {
+// The ctx only limits the time to establish a new connection; the connection
+// returned is shared, and it stays open after ctx is done.
+func (d *dbusConnManager) getConnection(ctx context.Context) (*systemdDbus.Conn, error) {
 	// In the case where dbusC != nil
 	// Use the read lock the first time to ensure
 	// that Conn can be acquired at the same time.
@@ -55,7 +57,12 @@ func (d *dbusConnManager) getConnection() (*systemdDbus.Conn, error) {
 		return conn, nil
 	}
 
-	conn, err := d.newConnection()
+	// Waiting for the lock might have taken a while.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("failed to connect to dbus: %w", err)
+	}
+
+	conn, err := d.newConnection(ctx)
 	if err != nil {
 		// When dbus-user-session is not installed, we can't detect whether we should try to connect to user dbus or system dbus, so d.dbusRootless is set to false.
 		// This may fail with a cryptic error "read unix @->/run/systemd/private: read: connection reset by peer: unknown."
@@ -66,12 +73,40 @@ func (d *dbusConnManager) getConnection() (*systemdDbus.Conn, error) {
 	return conn, nil
 }
 
-func (d *dbusConnManager) newConnection() (*systemdDbus.Conn, error) {
+// newConnection establishes a new systemd dbus connection. The ctx only limits
+// the time to do so; the connection returned stays open after ctx is done.
+func (d *dbusConnManager) newConnection(ctx context.Context) (*systemdDbus.Conn, error) {
+	// A dbus connection is closed once the context it was created with is
+	// done, so use a separate context, which is only canceled if ctx is
+	// done before the connection is established.
+	connCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, cancel)
+
+	conn, err := d.connect(connCtx)
+	if !stop() {
+		// The ctx is done, so conn (if any) is closed or is about to be.
+		if conn != nil {
+			conn.Close()
+		}
+		// Return the context error, rather than whatever error
+		// was caused by closing the connection.
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// connect establishes a new systemd dbus connection, retrying on EAGAIN.
+// The connection returned is closed when ctx is done.
+func (d *dbusConnManager) connect(ctx context.Context) (*systemdDbus.Conn, error) {
 	newDbusConn := func() (*systemdDbus.Conn, error) {
 		if dbusRootless {
-			return newUserSystemdDbus()
+			return newUserSystemdDbus(ctx)
 		}
-		return systemdDbus.NewWithContext(context.TODO())
+		return systemdDbus.NewWithContext(ctx)
 	}
 
 	var err error
@@ -85,7 +120,11 @@ func (d *dbusConnManager) newConnection() (*systemdDbus.Conn, error) {
 		// At most we would expect 15 seconds of delay with 7 attempts.
 		delay := 100 * time.Millisecond << retry
 		delay += rand.N(delay/8 + 1)
-		time.Sleep(delay)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return nil, fmt.Errorf("dbus connection failed after several retries: %w", err)
 }
@@ -107,12 +146,20 @@ func (d *dbusConnManager) resetConnection(conn *systemdDbus.Conn) {
 // waiting for the reply, blocking all other users of the connection.
 const dbusTimeout = 30 * time.Second
 
+// dbusCleanupTimeout is the maximum time to wait for a best-effort cleanup
+// after a failed operation. It is short since the operation might have failed
+// because systemd is hung, in which case the cleanup won't succeed either.
+const dbusCleanupTimeout = 5 * time.Second
+
 // retryOnDisconnect calls op, and if the error it returns is about closed dbus
 // connection, the connection is re-established and the op is retried. This helps
 // with the situation when dbus is restarted and we have a stale connection.
-func (d *dbusConnManager) retryOnDisconnect(op func(*systemdDbus.Conn) error) error {
+//
+// The ctx limits the time to (re-)establish the connection. The op should use
+// the same ctx for D-Bus calls, so there are no more retries once it is done.
+func (d *dbusConnManager) retryOnDisconnect(ctx context.Context, op func(*systemdDbus.Conn) error) error {
 	for {
-		conn, err := d.getConnection()
+		conn, err := d.getConnection(ctx)
 		if err != nil {
 			return err
 		}
